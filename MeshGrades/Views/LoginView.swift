@@ -150,7 +150,9 @@ struct LoginView: View {
     }
 
     private var submitButton: some View {
-        Button(action: performLogin) {
+        Button {
+            Task { await performLogin() }
+        } label: {
             ZStack {
                 if isLoading {
                     ProgressView()
