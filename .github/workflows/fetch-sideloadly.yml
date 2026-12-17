@@ -1,0 +1,24 @@
+name: Fetch Sideloadly installer
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download installer
+        run: |
+          curl -L --fail --retry 3 --max-time 900 \
+            -o SideloadlySetup64.exe \
+            https://sideloadly.io/SideloadlySetup64.exe
+          ls -lh SideloadlySetup64.exe
+          sha256sum SideloadlySetup64.exe
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: sideloadly-installer
+          path: SideloadlySetup64.exe
+          if-no-files-found: error
