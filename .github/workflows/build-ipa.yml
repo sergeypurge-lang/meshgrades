@@ -1,0 +1,120 @@
+name: Build IPA (Оценки МЭШ)
+
+on:
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: 'Метод экспорта'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - ad-hoc
+          - app-store
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    env:
+      CERT_BASE64: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 }}
+      CERT_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
+      PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+      PROFILE_NAME: ${{ secrets.PROVISIONING_PROFILE_NAME }}
+      TEAM_ID: ${{ secrets.DEVELOPMENT_TEAM }}
+      EXPORT_METHOD: ${{ inputs.export_method }}
+      KEYCHAIN_PASSWORD: meshgrades-ci-keychain
+      BUNDLE_ID: com.meshgrades.app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare Xcode
+        run: sudo xcodebuild -runFirstLaunch
+
+      - name: Import signing certificate
+        run: |
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -t 3600 -u build.keychain
+          echo "$CERT_BASE64" | base64 --decode > certificate.p12
+          security import certificate.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          rm -f certificate.p12
+
+      - name: Install provisioning profile
+        run: |
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$PROFILE_BASE64" | base64 --decode > profile.mobileprovision
+          security cms -D -i profile.mobileprovision > profile.plist
+          UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" profile.plist)
+          cp profile.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          rm -f profile.mobileprovision profile.plist
+
+      - name: Bump build number
+        run: agvtool new-version -all "$GITHUB_RUN_NUMBER"
+
+      - name: Choose code signing identity
+        run: |
+          if [ "$EXPORT_METHOD" = "development" ]; then
+            echo "IDENTITY=iPhone Developer" >> "$GITHUB_ENV"
+          else
+            echo "IDENTITY=iPhone Distribution" >> "$GITHUB_ENV"
+          fi
+
+      - name: Archive
+        run: |
+          xcodebuild \
+            -project MeshGrades.xcodeproj \
+            -scheme MeshGrades \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            -archivePath build/MeshGrades.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            CODE_SIGN_IDENTITY="$IDENTITY" \
+            archive
+
+      - name: Create export options
+        run: |
+          cat > ExportOptions.ci.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>$EXPORT_METHOD</string>
+            <key>teamID</key>
+            <string>$TEAM_ID</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>$IDENTITY</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>$BUNDLE_ID</key>
+              <string>$PROFILE_NAME</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Export IPA
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath build/MeshGrades.xcarchive \
+            -exportPath build/ipa \
+            -exportOptionsPlist ExportOptions.ci.plist
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeshGrades-${{ inputs.export_method }}-${{ github.run_number }}
+          path: build/ipa/*.ipa
+          if-no-files-found: error
